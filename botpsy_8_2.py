@@ -12,6 +12,9 @@ from aiogram.types import (
     ReplyKeyboardMarkup, KeyboardButton
 )
 
+from fastapi import FastAPI, Request
+import uvicorn
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from baza import Base, User, Message, Rating, Log  # модели SQLAlchemy
@@ -30,7 +33,8 @@ logging.basicConfig(
 logger = logging.getLogger("bot")
 
 # --- Подключение к PostgreSQL ---
-DATABASE_URL = "postgresql+psycopg2://postgres:Darty2025@localhost:5432/neuroconsultant_db"
+# Берём DATABASE_URL из .env (если он задан), иначе используем хардкод (твоё текущее значение)
+DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2://postgres:Darty2025@localhost:5432/neuroconsultant_db")
 engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 Base.metadata.create_all(engine)
@@ -101,11 +105,23 @@ def save_log(user_id: int, event: str, username: str = None):
 
 
 # --- Telegram Bot setup ---
-proxy_connector = ProxyConnector.from_url(proxy_url)
-session = AiohttpSession(proxy=proxy_url, timeout=60)
+# Используем прокси-сессию для исходящих запросов к Telegram/OpenAI (если задан proxy_url)
+# В neuro_psy1_6.proxy_url уже задана переменная; используем её
+session = None
+try:
+    # для aiogram AiohttpSession можно передать параметры proxy
+    # Если proxy_url пустой или None — AiohttpSession корректно создастся без прокси
+    if proxy_url:
+        # AiohttpSession принимает аргумент 'proxy' в конструкторе, или можно сделать Connector
+        session = AiohttpSession(proxy=proxy_url, timeout=60)
+    else:
+        session = AiohttpSession(timeout=60)
+except Exception:
+    # fallback без прокси
+    session = AiohttpSession(timeout=60)
+
 bot = Bot(token=os.getenv("TELEGRAM_BOT_TOKEN"), session=session)
 dp = Dispatcher()
-
 
 # --- Клавиатуры ---
 def rating_keyboard(message_id: int) -> InlineKeyboardMarkup:
@@ -263,9 +279,9 @@ async def handle_message(message: types.Message):
         await message.answer("⚠️ Произошла ошибка при обработке. Попробуйте ещё раз.", reply_markup=control_keyboard())
 
 
-# --- Команда /stop ---
+# --- Команда /stop (второй обработчик в файле — оставлен как в оригинале) ---
 @dp.message(Command("stop"))
-async def stop_command(message: types.Message):
+async def stop_command_duplicate(message: types.Message):
     user_id = message.from_user.id
     username = message.from_user.username
 
@@ -323,17 +339,45 @@ async def restart_handler(callback: types.CallbackQuery):
     )
 
 
-# --- Основной запуск ---
-async def main():
-    logger.info("Бот запущен 🚀")
+# --- FastAPI app + webhook endpoint ---
+app = FastAPI()
+
+
+@app.on_event("startup")
+async def on_startup():
+    logger.info("FastAPI startup: приложение запущено. Ожидается webhook от Telegram.")
+
+
+@app.on_event("shutdown")
+async def on_shutdown():
+    logger.info("FastAPI shutdown: закрываем сессии.")
     try:
-        await dp.start_polling(bot)
-    finally:
         await bot.session.close()
-
-
-if __name__ == '__main__':
-    try:
-        asyncio.run(main())
     except Exception:
-        logger.exception("Бот упал!!! 💥")
+        logger.exception("Ошибка при закрытии сессии бота.")
+
+
+@app.post("/webhook")
+async def telegram_webhook(request: Request):
+    """
+    Точка входа для webhook Telegram.
+    Telegram POST-ит сюда JSON; мы превращаем его в aiogram.types.Update и прокидываем в Dispatcher.
+    """
+    try:
+        data = await request.json()
+        update = types.Update(**data)
+        # feed_update пропускает обновление в диспетчер для обработки зарегистрированных хендлеров
+        await dp.feed_update(bot, update)
+        return {"ok": True}
+    except Exception as e:
+        logger.exception(f"Ошибка в webhook: {e}")
+        return {"ok": False, "error": str(e)}
+
+
+# --- Запуск приложения через uvicorn (если запускать файл напрямую) ---
+if __name__ == '__main__':
+    # Если хочешь указать host/port через env — можно использовать переменные, иначе дефолт 0.0.0.0:8000
+    host = os.getenv("HOST", "0.0.0.0")
+    port = int(os.getenv("PORT", "8000"))
+    logger.info(f"Запуск uvicorn на {host}:{port}")
+    uvicorn.run("botpsy_8_2:app", host=host, port=port, log_level="info")
