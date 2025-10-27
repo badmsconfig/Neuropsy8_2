@@ -376,8 +376,15 @@ async def telegram_webhook(request: Request):
 
 # --- Запуск приложения через uvicorn (если запускать файл напрямую) ---
 if __name__ == '__main__':
-    # Если хочешь указать host/port через env — можно использовать переменные, иначе дефолт 0.0.0.0:8000
     host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", "8000"))
-    logger.info(f"Запуск uvicorn на {host}:{port}")
-    uvicorn.run("botpsy_8_2:app", host=host, port=port, log_level="info")
+
+    uvicorn.run(
+        "botpsy_8_2:app",
+        host=host,
+        port=port,
+        log_level="info",
+        #ssl_keyfile="D:/python_work/pythonProject/Psy/private_key.key",
+        ssl_certfile="D:/python_work/pythonProject/Psy/certificate.crt"
+    )
+
